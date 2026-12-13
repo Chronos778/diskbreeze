@@ -26,10 +26,12 @@ pub fn ps_quote(s: &str) -> String {
 }
 
 pub fn run_script(script: &str) -> Result<(), String> {
-    let encoded = encode(&format!("$ErrorActionPreference = 'Continue'\n{script}\nexit 0"));
+    let encoded = encode(&format!(
+        "$ErrorActionPreference = 'Continue'\n$LASTEXITCODE = 0\n{script}\nif ($LASTEXITCODE -and $LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}\nif (-not $?) {{ exit 1 }}\nexit 0"
+    ));
     // The outer (non-elevated) PowerShell asks Windows to start the inner one as admin and waits.
     let outer = format!(
-        "try {{ $p = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode }} catch {{ exit {CANCELLED} }}"
+        "try {{ $p = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-ExecutionPolicy','Bypass','-EncodedCommand','{encoded}' -Verb RunAs -Wait -PassThru -WindowStyle Hidden; exit $p.ExitCode }} catch {{ if ($_.Exception -is [System.ComponentModel.Win32Exception] -and $_.Exception.NativeErrorCode -eq {CANCELLED}) {{ exit {CANCELLED} }} exit 1 }}"
     );
     let mut cmd = Command::new("powershell");
     cmd.args(["-NoProfile", "-NonInteractive", "-Command", &outer]);

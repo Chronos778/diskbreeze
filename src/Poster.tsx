@@ -42,7 +42,7 @@ export const Poster = forwardRef<HTMLDivElement, { report: CleanReport; rows: Cl
   const allRecycled = freed === 0 && recycled > 0;
   const displayBytes = allRecycled ? recycled : freed;
   const { n, unit } = fmtParts(displayBytes);
-  const usedPct = (d: typeof before) => Math.round(((d.total - d.free) / d.total) * 100);
+  const usedPct = (d: typeof before) => (d.total > 0 ? Math.round(((d.total - d.free) / d.total) * 100) : 0);
   const circ = 2 * Math.PI * 84;
   const ring = (pct: number, color: string) => (
     <svg viewBox="0 0 200 200">
@@ -79,8 +79,8 @@ export const Poster = forwardRef<HTMLDivElement, { report: CleanReport; rows: Cl
         </div>
         {top.length > 0 && (
           <ul className="p-list">
-            {top.map((r) => (
-              <li key={r.name}>
+            {top.map((r, idx) => (
+              <li key={`${r.name}-${idx}`}>
                 <span>{r.name}{r.recycled && <i> · moved to Recycle Bin</i>}</span>
                 <b>{fmt(r.bytes)}</b>
               </li>

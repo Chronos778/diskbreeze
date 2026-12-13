@@ -14,14 +14,25 @@ export function TitleBar() {
 
   useEffect(() => {
     if (!inTauri) return;
+    let disposed = false;
     let unlisten: (() => void) | undefined;
     (async () => {
       const { getCurrentWindow } = await import("@tauri-apps/api/window");
       const win = getCurrentWindow();
-      setMaximized(await win.isMaximized());
-      unlisten = await win.onResized(async () => setMaximized(await win.isMaximized()));
+      const isMax = await win.isMaximized();
+      if (disposed) return;
+      setMaximized(isMax);
+      const u = await win.onResized(async () => setMaximized(await win.isMaximized()));
+      if (disposed) {
+        u();
+      } else {
+        unlisten = u;
+      }
     })();
-    return () => unlisten?.();
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
   }, []);
 
   async function act(what: "minimize" | "toggleMaximize" | "close") {
@@ -37,14 +48,14 @@ export function TitleBar() {
         <Caption1 data-tauri-drag-region>{APP_NAME}</Caption1>
       </div>
       <div className="titlebar-controls">
-        <Tooltip content="Minimise" relationship="label">
-          <Button className="wc" appearance="subtle" aria-label="Minimise" icon={<Subtract16Regular />} onClick={() => act("minimize")} />
+        <Tooltip content="Minimize" relationship="label">
+          <Button className="wc" appearance="subtle" aria-label="Minimize" icon={<Subtract16Regular />} onClick={() => act("minimize")} />
         </Tooltip>
-        <Tooltip content={maximized ? "Restore" : "Maximise"} relationship="label">
+        <Tooltip content={maximized ? "Restore" : "Maximize"} relationship="label">
           <Button
             className="wc"
             appearance="subtle"
-            aria-label={maximized ? "Restore" : "Maximise"}
+            aria-label={maximized ? "Restore" : "Maximize"}
             icon={maximized ? <SquareMultiple16Regular /> : <Maximize16Regular />}
             onClick={() => act("toggleMaximize")}
           />

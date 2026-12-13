@@ -58,7 +58,7 @@ fn libraries(root: &Path) -> Vec<PathBuf> {
         for line in vdf.lines() {
             let fields = quoted(line);
             if fields.len() == 2 && fields[0].eq_ignore_ascii_case("path") {
-                libs.push(PathBuf::from(fields[1].replace(r"\\", r"\")));
+                libs.push(PathBuf::from(&fields[1]));
             }
         }
     }
@@ -106,10 +106,13 @@ fn quoted(line: &str) -> Vec<String> {
     for c in line.chars() {
         if inside {
             if escaped {
-                cur.push(c);
+                match c {
+                    'n' => cur.push('\n'),
+                    't' => cur.push('\t'),
+                    _ => cur.push(c),
+                }
                 escaped = false;
             } else if c == '\\' {
-                cur.push(c);
                 escaped = true;
             } else if c == '"' {
                 out.push(std::mem::take(&mut cur));
@@ -130,8 +133,9 @@ mod tests {
 
     #[test]
     fn parses_vdf_lines() {
-        assert_eq!(quoted("\t\t\"path\"\t\t\"D:\\\\SteamLibrary\""), vec!["path", "D:\\\\SteamLibrary"]);
+        assert_eq!(quoted("\t\t\"path\"\t\t\"D:\\\\SteamLibrary\""), vec!["path", r"D:\SteamLibrary"]);
         assert_eq!(quoted("\"name\"  \"Counter-Strike 2\""), vec!["name", "Counter-Strike 2"]);
+        assert_eq!(quoted(r#""name"  "Foo \"Bar\" Baz""#), vec!["name", r#"Foo "Bar" Baz"#]);
         assert!(quoted("{").is_empty());
     }
 

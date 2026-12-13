@@ -27,8 +27,12 @@ pub fn detect(drive: &str) -> Option<Finding> {
             }
             let mut header = [0u8; 16];
             if fs::File::open(e.path()).and_then(|mut f| f.read_exact(&mut header)).is_ok() {
-                bytes += u64::from_le_bytes(header[8..16].try_into().unwrap());
-                count += 1;
+                let version = u64::from_le_bytes(header[0..8].try_into().unwrap());
+                if version == 1 || version == 2 {
+                    let size = u64::from_le_bytes(header[8..16].try_into().unwrap());
+                    bytes = bytes.saturating_add(size);
+                    count = count.saturating_add(1);
+                }
             }
         }
     }

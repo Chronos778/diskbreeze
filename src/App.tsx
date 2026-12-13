@@ -47,15 +47,19 @@ const selBytes = (f: Finding, ex: Excluded) => {
 const selCount = (f: Finding, ex: Excluded) => (f.selectable ? f.items.length - (ex[f.id]?.size ?? 0) : f.items.length);
 
 function useDarkMode() {
-  const q = window.matchMedia("(prefers-color-scheme: dark)");
   // ?scheme=light|dark is a browser-only preview override
   const forced = new URLSearchParams(location.search).get("scheme");
-  const [dark, setDark] = useState(forced ? forced === "dark" : q.matches);
+  const [dark, setDark] = useState(() =>
+    forced ? forced === "dark" : window.matchMedia("(prefers-color-scheme: dark)").matches
+  );
   useEffect(() => {
-    const on = (e: MediaQueryListEvent) => !forced && setDark(e.matches);
+    if (forced) return;
+    const q = window.matchMedia("(prefers-color-scheme: dark)");
+    setDark(q.matches);
+    const on = (e: MediaQueryListEvent) => setDark(e.matches);
     q.addEventListener("change", on);
     return () => q.removeEventListener("change", on);
-  }, [q, forced]);
+  }, [forced]);
   return dark;
 }
 
@@ -375,7 +379,7 @@ function Landing({ drives, drive, onPick, onScan }: LandingProps) {
       {drives.length > 1 && (
         <div className="drives" role="radiogroup" aria-label="Drive to scan">
           {drives.map((d) => {
-            const used = (d.total - d.free) / d.total;
+            const used = d.total > 0 ? (d.total - d.free) / d.total : 0;
             const on = d.letter === drive;
             return (
               <button key={d.letter} type="button" role="radio" aria-checked={on} className={`drive ${on ? "on" : ""}`} onClick={() => onPick(d.letter)}>
@@ -406,11 +410,13 @@ function Landing({ drives, drive, onPick, onScan }: LandingProps) {
 }
 
 function DriveSwitcher({ drives, value, onPick }: { drives: DriveInfo[]; value: string; onPick: (d: string) => void }) {
+  const selected = drives.find((d) => d.letter === value) ?? drives[0];
+  if (!selected) return null;
   const label = (d: DriveInfo) => `${d.letter} ${d.label || "Local disk"} · ${fmt(d.free)} free`;
   return (
     <Dropdown
       className="drive-switch" aria-label="Drive" size="small"
-      value={label(drives.find((d) => d.letter === value) ?? drives[0])}
+      value={label(selected)}
       selectedOptions={[value]}
       onOptionSelect={(_, d) => d.optionValue && d.optionValue !== value && onPick(d.optionValue)}
     >
@@ -485,12 +491,14 @@ interface ResultsProps {
 
 function Results({ result, info, checked, excluded, onFinding, onItem, onTier }: ResultsProps) {
   const { disk } = result;
-  const used = (disk.total - disk.free) / disk.total;
+  const used = disk.total > 0 ? (disk.total - disk.free) / disk.total : 0;
   const reclaimable = result.findings.filter((f) => f.tier !== "manual" && !f.estimate).reduce((s, f) => s + f.bytes, 0);
   const tiers = TIERS.filter((t) => result.findings.some((f) => f.tier === t.tier));
   // ?tab= and ?open= are browser-only preview helpers
   const preview = new URLSearchParams(location.search);
-  const [tab, setTab] = useState<Tier>((!inTauri && (preview.get("tab") as Tier)) || tiers[0]?.tier || "safe");
+  const rawTab = !inTauri ? preview.get("tab") : null;
+  const validTab = TIERS.some((t) => t.tier === rawTab) ? (rawTab as Tier) : null;
+  const [tab, setTab] = useState<Tier>(validTab || tiers[0]?.tier || "safe");
   const [open, setOpen] = useState<string | null>(!inTauri ? preview.get("open") : null);
   const [search, setSearch] = useState("");
   const [copied, setCopied] = useState(false);
@@ -632,7 +640,19 @@ function Row({ f, max, ex, on, open, onOpen, onToggle, onItem }: RowProps) {
         {manual ? <span className="chk-gap" /> : (
           <Checkbox checked={partial ? "mixed" : on} onChange={onToggle} aria-label={`Select ${f.name}`} />
         )}
-        <div className="row-click" onClick={onOpen}>
+        <div
+          className="row-click"
+          role="button"
+          tabIndex={0}
+          aria-expanded={open}
+          onClick={onOpen}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") {
+              e.preventDefault();
+              onOpen();
+            }
+          }}
+        >
           <div className="row-main">
             <div className="row-title">
               <Text weight="semibold" size={400}>{f.name}</Text>
@@ -663,7 +683,11 @@ function Row({ f, max, ex, on, open, onOpen, onToggle, onItem }: RowProps) {
             <ul className="items">
               {f.items.slice(0, 200).map((i) => {
                 const name = steam ? i.note?.split(" · ")[0] ?? i.path : i.path.split("\\").pop() ?? i.path;
-                const sub = steam ? i.note?.split(" · ")[1] : [i.path.slice(0, i.path.length - name.length - 1), i.note].filter(Boolean).join(" · ");
+                const sep = i.path.lastIndexOf("\\");
+                const parent = sep > 0 ? i.path.slice(0, sep) : "";
+                const sub = steam
+                  ? i.note?.split(" · ").slice(1).join(" · ")
+                  : [parent, i.note].filter(Boolean).join(" · ");
                 return (
                   <li key={i.path}>
                     {f.selectable
@@ -690,8 +714,10 @@ function Row({ f, max, ex, on, open, onOpen, onToggle, onItem }: RowProps) {
 }
 
 function Confirm({ chosen, excluded, bytes, onCancel, onGo }: { chosen: Finding[]; excluded: Excluded; bytes: number; onCancel: () => void; onGo: () => void }) {
-  // Folders and caches that are removed outright (not recycled, not an admin step, not OneDrive).
-  const permanent = chosen.some((f) => !f.recycles && !needsPermission(f) && f.id !== "onedrive-free-up" && !f.id.startsWith("docker-"));
+  // Folders and caches that are removed outright (not recycled, not an admin step, not Recycle Bin, not OneDrive).
+  const permanent = chosen.some(
+    (f) => !f.recycles && !needsPermission(f) && f.id !== "recycle-bin" && f.id !== "onedrive-free-up" && !f.id.startsWith("docker-")
+  );
   const binSelected = chosen.some((f) => f.id === "recycle-bin");
   const admin = chosen.filter(needsPermission);
   const oneDrive = chosen.some((f) => f.id === "onedrive-free-up");
@@ -756,6 +782,9 @@ function Done({ report, result, onAgain }: { report: CleanReport; result: ScanRe
   useEffect(() => {
     setCurrentReport(report);
     setBinEmptiedMsg(null);
+    setSaved(null);
+    setSaveError(null);
+    setEmptyingBin(false);
   }, [report]);
 
   const freed = freedBytes(currentReport);
@@ -778,14 +807,15 @@ function Done({ report, result, onAgain }: { report: CleanReport; result: ScanRe
         const updatedOutcomes = prev.outcomes.map((o) =>
           o.recycled ? { ...o, recycled: false } : o
         );
-        const newFree = Math.max(prev.after.free + reclaimed, binReport.after.free);
+        const newFree = Math.max(prev.after.free, binReport.after.free);
         return {
           before: prev.before,
           after: { ...prev.after, free: newFree },
           outcomes: updatedOutcomes,
         };
       });
-      setBinEmptiedMsg(`Recycle Bin emptied! ${fmt(reclaimed > 0 ? reclaimed : recycled)} permanently reclaimed on ${currentReport.before.mount || "Drive"}.`);
+      const mount = currentReport.before.mount.replace("\\", "") || "Drive";
+      setBinEmptiedMsg(`Recycle Bin emptied! ${fmt(reclaimed > 0 ? reclaimed : recycled)} permanently reclaimed on ${mount}.`);
     } catch (e) {
       setSaveError(`Failed to empty Recycle Bin: ${e}`);
     } finally {
@@ -845,6 +875,7 @@ function Done({ report, result, onAgain }: { report: CleanReport; result: ScanRe
               <Button
                 appearance="subtle"
                 size="small"
+                disabled={emptyingBin}
                 onClick={() => openTarget("shell:RecycleBinFolder")}
               >
                 Open Recycle Bin
@@ -876,7 +907,7 @@ function Done({ report, result, onAgain }: { report: CleanReport; result: ScanRe
 
         <div className="done-actions">
           <Button appearance="primary" size="large" onClick={save}>Save share card</Button>
-          <Button appearance="secondary" size="large" onClick={onAgain}>Scan again</Button>
+          <Button appearance="secondary" size="large" disabled={emptyingBin} onClick={onAgain}>Scan again</Button>
         </div>
         {saved && <Caption1 className="muted">Saved to {saved}</Caption1>}
         {saveError && <Caption1 className="err">{saveError}</Caption1>}

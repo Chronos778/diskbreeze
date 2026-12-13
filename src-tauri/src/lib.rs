@@ -88,7 +88,16 @@ async fn clean(selections: Vec<Selection>, app: tauri::AppHandle, state: State<'
         selected.push(f);
     }
     let drive = state.drive.lock().unwrap().clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    let mut cleaned_ids: Vec<(String, Option<HashSet<String>>)> = vec![];
+    for s in &selected {
+        let paths = if s.selectable {
+            Some(s.items.iter().map(|i| i.path.to_lowercase()).collect())
+        } else {
+            None
+        };
+        cleaned_ids.push((s.id.clone(), paths));
+    }
+    let report = tauri::async_runtime::spawn_blocking(move || {
         let before = scan::disk_info(&drive);
         let refs: Vec<&Finding> = selected.iter().collect();
         let outcomes = clean::run(&refs, |progress| {
@@ -100,7 +109,24 @@ async fn clean(selections: Vec<Selection>, app: tauri::AppHandle, state: State<'
         CleanReport { before, after, outcomes }
     })
     .await
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+
+    let mut findings = state.findings.lock().unwrap();
+    for outcome in &report.outcomes {
+        if !outcome.ok {
+            continue;
+        }
+        if let Some((_, Some(cleaned_paths))) = cleaned_ids.iter().find(|(id, _)| id == &outcome.id) {
+            if let Some(f) = findings.iter_mut().find(|f| f.id == outcome.id) {
+                f.items.retain(|i| !cleaned_paths.contains(&i.path.to_lowercase()));
+                f.bytes = f.items.iter().map(|i| i.bytes).sum();
+            }
+            findings.retain(|f| f.id != outcome.id || !f.items.is_empty());
+        } else {
+            findings.retain(|f| f.id != outcome.id);
+        }
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -166,7 +192,9 @@ fn open_target(target: String) -> Result<(), String> {
     if t.starts_with("https://github.com/SC136/diskbreeze/") && !t.contains(['"', ' ', '^', '&', '|', '<', '>']) {
         return Command::new("explorer").arg(t).spawn().map(|_| ()).map_err(|e| e.to_string());
     }
-    if ["steam://", "shell:", "ms-settings:"].iter().any(|p| t.starts_with(p)) {
+    if ["steam://", "shell:", "ms-settings:"].iter().any(|p| t.starts_with(p))
+        && !t.chars().any(|c| c.is_control() || matches!(c, '"' | '\'' | ' ' | '^' | '&' | '|' | '<' | '>' | ';' | '`' | '$' | '%'))
+    {
         return Command::new("explorer").arg(t).spawn().map(|_| ()).map_err(|e| e.to_string());
     }
     Err("That link isn't allowed".into())
@@ -176,6 +204,9 @@ fn open_target(target: String) -> Result<(), String> {
 fn reveal(path: String, state: State<'_, AppState>) -> Result<(), String> {
     if !state.findings.lock().unwrap().iter().any(|f| f.owns(&path)) {
         return Err("Unknown path".into());
+    }
+    if path.starts_with("HKLM|") || path.starts_with("HKCU|") || !std::path::Path::new(&path).exists() {
+        return Err("That item isn't a file or folder on disk".into());
     }
     Command::new("explorer").arg(format!("/select,{path}")).spawn().map(|_| ()).map_err(|e| e.to_string())
 }

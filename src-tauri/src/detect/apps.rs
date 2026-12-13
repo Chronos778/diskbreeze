@@ -163,15 +163,77 @@ pub fn uninstall_command(_key_id: &str) -> Result<String, String> {
     Err("Not supported on this system".into())
 }
 
+/// Split a Windows `UninstallString` into `(program, args)` without invoking `cmd.exe`,
+/// preventing shell metacharacters (`&`, `|`, `>`, `%VAR%`) from being interpreted.
+fn split_command_line(cmd: &str) -> Option<(String, Vec<String>)> {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return None;
+    }
+    let (program, rest) = if let Some(after_quote) = cmd.strip_prefix('"') {
+        let end = after_quote.find('"')?;
+        (&after_quote[..end], after_quote[end + 1..].trim_start())
+    } else if let Some(idx) = find_exe_boundary(cmd) {
+        (&cmd[..idx], cmd[idx..].trim_start())
+    } else if let Some((prog, args)) = cmd.split_once(char::is_whitespace) {
+        (prog, args.trim_start())
+    } else {
+        (cmd, "")
+    };
+    if program.is_empty() {
+        return None;
+    }
+    Some((program.to_string(), parse_args(rest)))
+}
+
+fn find_exe_boundary(cmd: &str) -> Option<usize> {
+    let lower = cmd.to_ascii_lowercase();
+    let mut offset = 0;
+    while let Some(pos) = lower[offset..].find(".exe") {
+        let end = offset + pos + 4;
+        if end == cmd.len() || cmd[end..].starts_with(char::is_whitespace) {
+            return Some(end);
+        }
+        offset = end;
+    }
+    None
+}
+
+fn parse_args(rest: &str) -> Vec<String> {
+    let mut args = vec![];
+    let mut cur = String::new();
+    let mut in_quotes = false;
+    let mut has_token = false;
+    for c in rest.chars() {
+        if c == '"' {
+            in_quotes = !in_quotes;
+            has_token = true;
+        } else if c.is_whitespace() && !in_quotes {
+            if has_token {
+                args.push(std::mem::take(&mut cur));
+                has_token = false;
+            }
+        } else {
+            cur.push(c);
+            has_token = true;
+        }
+    }
+    if has_token {
+        args.push(cur);
+    }
+    args
+}
+
 /// Open the program's own uninstaller (it asks for admin permission itself when it needs it).
 pub fn launch_uninstaller(key_id: &str) -> Result<(), String> {
     let cmd = uninstall_command(key_id)?;
-    let mut c = std::process::Command::new("cmd");
+    let (program, args) = split_command_line(&cmd).ok_or("This program has an invalid uninstaller command")?;
+    let mut c = std::process::Command::new(program);
+    c.args(args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        // `start` detaches the uninstaller so DiskBreeze isn't blocked waiting for it.
-        c.raw_arg(format!("/C start \"\" {cmd}")).creation_flags(0x0800_0000);
+        c.creation_flags(0x0800_0000);
     }
     c.spawn().map(|_| ()).map_err(|e| format!("couldn't open the uninstaller: {e}"))
 }
@@ -204,5 +266,22 @@ mod tests {
         assert!(valid_key_id(r"HKCU|SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\..\Run\x").is_none());
         assert!(valid_key_id(r"HKLM|SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall").is_none(), "the parent key itself");
         assert!(valid_key_id("no-separator").is_none());
+    }
+
+    #[test]
+    fn splits_uninstall_commands_safely() {
+        assert_eq!(
+            split_command_line(r#""C:\Program Files\Foo\uninst.exe" /S /D=C:\Foo"#),
+            Some((r"C:\Program Files\Foo\uninst.exe".into(), vec!["/S".into(), r"/D=C:\Foo".into()]))
+        );
+        assert_eq!(
+            split_command_line(r"C:\Program Files\A & B\uninst.exe /S"),
+            Some((r"C:\Program Files\A & B\uninst.exe".into(), vec!["/S".into()]))
+        );
+        assert_eq!(
+            split_command_line("MsiExec.exe /X{1234-5678}"),
+            Some(("MsiExec.exe".into(), vec!["/X{1234-5678}".into()]))
+        );
+        assert!(split_command_line("").is_none());
     }
 }

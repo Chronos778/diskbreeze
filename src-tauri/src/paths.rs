@@ -62,10 +62,16 @@ pub fn steam_root() -> Option<PathBuf> {
 }
 
 fn glob(pattern: &str) -> Vec<PathBuf> {
-    let mut parts = pattern.split('\\').filter(|s| !s.is_empty());
-    let Some(first) = parts.next() else { return vec![] };
-    // "C:" needs its separator back to mean the drive root.
-    let mut current = vec![PathBuf::from(if first.ends_with(':') { format!("{first}\\") } else { first.to_string() })];
+    let is_unc = pattern.starts_with(r"\\");
+    let mut parts = pattern.split(['\\', '/']).filter(|s| !s.is_empty());
+    let mut current = if is_unc {
+        let (Some(server), Some(share)) = (parts.next(), parts.next()) else { return vec![] };
+        vec![PathBuf::from(format!(r"\\{server}\{share}"))]
+    } else {
+        let Some(first) = parts.next() else { return vec![] };
+        // "C:" needs its separator back to mean the drive root.
+        vec![PathBuf::from(if first.ends_with(':') { format!("{first}\\") } else { first.to_string() })]
+    };
     for part in parts {
         let mut next = vec![];
         for base in &current {
@@ -133,23 +139,53 @@ pub fn profile_drive() -> String {
         .unwrap_or_else(|| "C:".into())
 }
 
+/// Normalize Windows separators, strip `\\?\` / `\\.\` prefixes, and resolve `.` / `..`
+/// lexically so protection checks cannot be bypassed with alternate path syntax.
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let raw = path.to_string_lossy().replace('/', "\\");
+    let stripped = if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{rest}")
+    } else if let Some(rest) = raw.strip_prefix(r"\\?\").or_else(|| raw.strip_prefix(r"\\.\")) {
+        rest.to_string()
+    } else {
+        raw
+    };
+    let mut out = PathBuf::new();
+    for c in Path::new(&stripped).components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => out.push(c.as_os_str()),
+            Component::CurDir => {}
+            Component::ParentDir => {
+                // Never pop past the root/prefix.
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                }
+            }
+            Component::Normal(s) => out.push(s),
+        }
+    }
+    out
+}
+
 /// Last line of defence before anything is deleted or recycled. Refuses drive
 /// roots, shallow paths, Windows itself, and the user's main folders. Things
 /// *inside* those folders (e.g. one ISO in Downloads) are still allowed.
 pub fn is_protected(path: &Path) -> bool {
-    if !path.is_absolute() {
+    let norm = normalize_lexical(path);
+    if !norm.is_absolute() {
         return true;
     }
-    let depth = path.components().filter(|c| matches!(c, Component::Normal(_))).count();
+    let depth = norm.components().filter(|c| matches!(c, Component::Normal(_))).count();
     // Drive roots are never touched. A top-level *folder* (D:\Games) is off limits too,
     // but a single file sitting at a drive root (D:\old.iso) can be offered to the user.
-    if depth == 0 || (depth == 1 && !path.is_file()) {
+    if depth == 0 || (depth == 1 && !norm.is_file()) {
         return true;
     }
-    let lower = path.to_string_lossy().to_lowercase();
+    let lower = norm.to_string_lossy().to_lowercase();
     if let Ok(windir) = env::var("WINDIR") {
-        let windir = windir.to_lowercase();
-        if lower == windir || lower.starts_with(&format!("{windir}\\")) {
+        let windir = normalize_lexical(Path::new(&windir)).to_string_lossy().to_lowercase();
+        let windir = windir.trim_end_matches('\\');
+        if !windir.is_empty() && (lower == windir || lower.starts_with(&format!("{windir}\\"))) {
             return true;
         }
     }
@@ -164,6 +200,8 @@ pub fn is_protected(path: &Path) -> bool {
         dirs::data_dir(),
         dirs::data_local_dir(),
         env::var("OneDrive").ok().map(PathBuf::from),
+        env::var("OneDriveConsumer").ok().map(PathBuf::from),
+        env::var("OneDriveCommercial").ok().map(PathBuf::from),
         env::var("ProgramFiles").ok().map(PathBuf::from),
         env::var("ProgramFiles(x86)").ok().map(PathBuf::from),
         env::var("ProgramData").ok().map(PathBuf::from),
@@ -174,9 +212,13 @@ pub fn is_protected(path: &Path) -> bool {
     .collect();
     protected.retain(|p| !p.as_os_str().is_empty());
     let trimmed = lower.trim_end_matches('\\');
-    protected
-        .iter()
-        .any(|p| p.to_string_lossy().to_lowercase().trim_end_matches('\\') == trimmed)
+    protected.iter().any(|p| {
+        normalize_lexical(p)
+            .to_string_lossy()
+            .to_lowercase()
+            .trim_end_matches('\\')
+            == trimmed
+    })
 }
 
 #[cfg(test)]
@@ -247,5 +289,14 @@ mod tests {
             assert!(is_protected(&dl));
             assert!(!is_protected(&dl.join("ubuntu.iso")));
         }
+    }
+
+    #[test]
+    fn protection_handles_prefixes_slashes_and_dotdot() {
+        assert!(is_protected(Path::new(r"\\?\C:\Windows\Temp")));
+        assert!(is_protected(Path::new("C:/Windows/Temp")));
+        assert!(is_protected(Path::new(r"C:\Temp\..\Windows\System32")));
+        assert!(is_protected(Path::new(r"C:\Users\..\Users")));
+        assert_eq!(normalize_lexical(Path::new(r"\\?\UNC\server\share\a\..\b")), PathBuf::from(r"\\server\share\b"));
     }
 }
