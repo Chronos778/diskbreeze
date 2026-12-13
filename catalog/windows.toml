@@ -47,7 +47,6 @@ what = "pnpm's shared package store."
 after = "Only packages no project uses anymore are removed, so this can free less than shown. Clean old project builds at the same time to free more."
 action = "command"
 command = "pnpm store prune"
-fallback = "contents"
 
 [[item]]
 id = "yarn-cache"
@@ -103,7 +102,6 @@ what = "Downloaded conda packages and tarballs."
 after = "Uses conda's own cleanup, so your environments keep working."
 action = "command"
 command = "conda clean --all --yes"
-fallback = "contents"
 
 [[item]]
 id = "gradle-caches"

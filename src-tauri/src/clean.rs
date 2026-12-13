@@ -243,4 +243,41 @@ mod tests {
         execute(&plan).unwrap();
         assert!(junk.exists() && fs::read_dir(&junk).unwrap().count() == 0);
     }
+
+    #[test]
+    fn failing_command_without_fallback_preserves_store() {
+        use crate::model::{Item, Tier};
+        let d = tempfile::tempdir().unwrap();
+        let store = d.path().join("pnpm-store");
+        fs::create_dir_all(&store).unwrap();
+        let pkg = store.join("pkg.tgz");
+        fs::write(&pkg, b"keep me").unwrap();
+
+        let plan = Plan::Command {
+            cmd: "definitely-not-a-real-command-xyz".into(),
+            fallback: None,
+        };
+        let finding = Finding {
+            id: "pnpm-store".into(),
+            name: "pnpm store".into(),
+            category: "Developer caches".into(),
+            tier: Tier::Safe,
+            what: String::new(),
+            after: None,
+            how: None,
+            open: None,
+            bytes: 7,
+            selectable: false,
+            estimate: false,
+            items: vec![Item { path: store.to_string_lossy().into_owned(), bytes: 7, note: None, open: None }],
+            recycles: false,
+            action: plan.summary(),
+            plan,
+        };
+
+        let outcome = clean_one(&finding);
+        assert!(!outcome.ok, "failing command without fallback must surface an error");
+        assert!(outcome.message.is_some(), "error message must be surfaced");
+        assert!(pkg.exists(), "store files must survive intact");
+    }
 }

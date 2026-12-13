@@ -224,18 +224,126 @@ fn parse_args(rest: &str) -> Vec<String> {
     args
 }
 
-/// Open the program's own uninstaller (it asks for admin permission itself when it needs it).
+/// Quote arguments using Windows `CommandLineToArgvW` rules for `ShellExecuteExW`.
+fn join_windows_args(args: &[String]) -> String {
+    args.iter()
+        .map(|arg| {
+            if !arg.is_empty() && !arg.contains([' ', '\t', '"']) {
+                return arg.clone();
+            }
+            let mut out = String::from('"');
+            let mut backslashes = 0usize;
+            for c in arg.chars() {
+                if c == '\\' {
+                    backslashes += 1;
+                } else if c == '"' {
+                    out.extend(std::iter::repeat_n('\\', backslashes * 2 + 1));
+                    out.push('"');
+                    backslashes = 0;
+                } else {
+                    out.extend(std::iter::repeat_n('\\', backslashes));
+                    out.push(c);
+                    backslashes = 0;
+                }
+            }
+            out.extend(std::iter::repeat_n('\\', backslashes * 2));
+            out.push('"');
+            out
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(windows)]
+fn shell_execute_elevated(program: &str, args: &[String]) -> Result<(), String> {
+    use std::ffi::c_void;
+    const ERROR_CANCELLED: i32 = 1223;
+    const SW_SHOWNORMAL: i32 = 1;
+
+    #[repr(C)]
+    struct ShellExecuteInfoW {
+        cb_size: u32,
+        f_mask: u32,
+        hwnd: *mut c_void,
+        lp_verb: *const u16,
+        lp_file: *const u16,
+        lp_parameters: *const u16,
+        lp_directory: *const u16,
+        n_show: i32,
+        h_inst_app: *mut c_void,
+        lp_id_list: *mut c_void,
+        lp_class: *const u16,
+        hkey_class: *mut c_void,
+        dw_hot_key: u32,
+        h_monitor: *mut c_void,
+        h_process: *mut c_void,
+    }
+
+    #[link(name = "shell32")]
+    extern "system" {
+        fn ShellExecuteExW(p_exec_info: *mut ShellExecuteInfoW) -> i32;
+    }
+
+    let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
+    let verb = to_wide("runas");
+    let file = to_wide(program);
+    let params_str = join_windows_args(args);
+    let params = (!params_str.is_empty()).then(|| to_wide(&params_str));
+
+    let mut info = ShellExecuteInfoW {
+        cb_size: std::mem::size_of::<ShellExecuteInfoW>() as u32,
+        f_mask: 0,
+        hwnd: std::ptr::null_mut(),
+        lp_verb: verb.as_ptr(),
+        lp_file: file.as_ptr(),
+        lp_parameters: params.as_ref().map_or(std::ptr::null(), |p| p.as_ptr()),
+        lp_directory: std::ptr::null(),
+        n_show: SW_SHOWNORMAL,
+        h_inst_app: std::ptr::null_mut(),
+        lp_id_list: std::ptr::null_mut(),
+        lp_class: std::ptr::null(),
+        hkey_class: std::ptr::null_mut(),
+        dw_hot_key: 0,
+        h_monitor: std::ptr::null_mut(),
+        h_process: std::ptr::null_mut(),
+    };
+
+    if unsafe { ShellExecuteExW(&mut info) } != 0 {
+        Ok(())
+    } else {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(ERROR_CANCELLED) {
+            Err("You didn't allow the Windows permission prompt, so the uninstaller didn't open.".into())
+        } else {
+            Err(format!("couldn't open the uninstaller: {err}"))
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn shell_execute_elevated(_program: &str, _args: &[String]) -> Result<(), String> {
+    Err("Not supported on this system".into())
+}
+
+/// Open the program's own uninstaller (prompts for elevation via UAC if required).
 pub fn launch_uninstaller(key_id: &str) -> Result<(), String> {
+    const ERROR_ELEVATION_REQUIRED: i32 = 740;
     let cmd = uninstall_command(key_id)?;
     let (program, args) = split_command_line(&cmd).ok_or("This program has an invalid uninstaller command")?;
-    let mut c = std::process::Command::new(program);
-    c.args(args);
+    let mut c = std::process::Command::new(&program);
+    c.args(&args);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    c.spawn().map(|_| ()).map_err(|e| format!("couldn't open the uninstaller: {e}"))
+    match c.spawn() {
+        Ok(_) => Ok(()),
+        Err(e) if cfg!(windows) && e.raw_os_error() == Some(ERROR_ELEVATION_REQUIRED) => {
+            shell_execute_elevated(&program, &args)
+        }
+        Err(e) => Err(format!("couldn't open the uninstaller: {e}")),
+    }
 }
 
 #[cfg(test)]
@@ -283,5 +391,17 @@ mod tests {
             Some(("MsiExec.exe".into(), vec!["/X{1234-5678}".into()]))
         );
         assert!(split_command_line("").is_none());
+    }
+
+    #[test]
+    fn quotes_windows_args_for_shell_execute() {
+        assert_eq!(
+            join_windows_args(&["/S".into(), r"/D=C:\Program Files\App".into()]),
+            r#"/S "/D=C:\Program Files\App""#
+        );
+        assert_eq!(
+            join_windows_args(&[r#"say "hi""#.into(), "".into()]),
+            r#""say \"hi\"" """#
+        );
     }
 }

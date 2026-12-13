@@ -257,21 +257,24 @@ export async function checkForUpdate(): Promise<UpdateInfo | null> {
 
 /** Download and install the update found by checkForUpdate, then restart. */
 export async function installUpdate(onProgress: (pct: number | null) => void): Promise<void> {
-  if (!inTauri || !pendingUpdate) {
+  if (!inTauri) {
     for (let i = 0; i <= 10; i++) { onProgress(i * 10); await sleep(150); }
     return;
   }
-  let total = 0, done = 0;
-  try {
-    await pendingUpdate.downloadAndInstall((ev) => {
-      if (ev.event === "Started") total = ev.data?.contentLength ?? 0;
-      if (ev.event === "Progress") { done += ev.data?.chunkLength ?? 0; onProgress(total ? Math.min(100, Math.round((done / total) * 100)) : null); }
-    });
-    const { relaunch } = await import("@tauri-apps/plugin-process");
-    await relaunch();
-  } finally {
-    pendingUpdate = null;
+  if (!pendingUpdate) {
+    await checkForUpdate();
   }
+  if (!pendingUpdate) {
+    throw new Error("No update available to install.");
+  }
+  let total = 0, done = 0;
+  await pendingUpdate.downloadAndInstall((ev) => {
+    if (ev.event === "Started") total = ev.data?.contentLength ?? 0;
+    if (ev.event === "Progress") { done += ev.data?.chunkLength ?? 0; onProgress(total ? Math.min(100, Math.round((done / total) * 100)) : null); }
+  });
+  pendingUpdate = null;
+  const { relaunch } = await import("@tauri-apps/plugin-process");
+  await relaunch();
 }
 
 export async function openTarget(target: string) {
