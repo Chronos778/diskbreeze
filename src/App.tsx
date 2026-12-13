@@ -544,6 +544,7 @@ function Results({ result, info, checked, excluded, onFinding, onItem, onTier }:
 
   const hero = (
     <section className="hero">
+      <h1 className="sr-only">Scan results for drive {disk.mount.replace("\\", "")}</h1>
       <Ring pct={used} />
       <div className="hero-text">
         <Caption1 className="muted">Drive {disk.mount.replace("\\", "")}</Caption1>
@@ -849,6 +850,7 @@ function Done({ report, result, onAgain }: { report: CleanReport; result: ScanRe
   return (
     <main className="done">
       <div className="done-left">
+        <h1 className="sr-only">{failed.length > 0 ? "Cleanup finished with some problems" : "Cleanup complete"}</h1>
         <Caption1 className="muted">{failed.length > 0 ? "Finished with some problems" : "All done"}</Caption1>
         <div className="free">
           <LargeTitle as="span">{n} {unit}</LargeTitle>

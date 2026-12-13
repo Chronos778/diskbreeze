@@ -168,4 +168,17 @@ mod tests {
         assert_eq!(back.outcomes[0].name, "npm cache");
         assert_eq!(back.drive, "C:");
     }
+
+    #[test]
+    fn trim_keeps_newest_entries() {
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("history.jsonl");
+        let lines: Vec<String> = (0..(MAX_ENTRIES + 5)).map(|i| format!("{{\"n\":{i}}}")).collect();
+        fs::write(&file, lines.join("\n") + "\n").unwrap();
+        trim(&file).unwrap();
+        let kept: Vec<String> = fs::read_to_string(&file).unwrap().lines().map(String::from).collect();
+        assert_eq!(kept.len(), MAX_ENTRIES);
+        assert_eq!(kept.first().unwrap(), "{\"n\":5}");
+        assert_eq!(kept.last().unwrap(), &format!("{{\"n\":{}}}", MAX_ENTRIES + 4));
+    }
 }
