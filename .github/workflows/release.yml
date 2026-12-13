@@ -6,21 +6,26 @@ on:
   push:
     tags: ["v*"]
 
-permissions:
-  contents: write
-
 jobs:
   release:
     runs-on: windows-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
 
       - name: Check the tag matches the app version
         shell: pwsh
         run: |
-          $version = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
-          if ("v$version" -ne "${{ github.ref_name }}") {
-            throw "Tag ${{ github.ref_name }} doesn't match the app version v$version. Bump the version first."
+          $tag = "${{ github.ref_name }}"
+          $tauriVer = (Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $pkgVer = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $cargoLine = (Get-Content src-tauri/Cargo.toml | Select-String '^version\s*=\s*"([^"]+)"' | Select-Object -First 1)
+          $cargoVer = $cargoLine.Matches.Groups[1].Value
+          foreach ($pair in @(@('tauri.conf.json', $tauriVer), @('package.json', $pkgVer), @('Cargo.toml', $cargoVer))) {
+            if ("v$($pair[1])" -ne $tag) {
+              throw "Tag $tag doesn't match $($pair[0]) version v$($pair[1]). Bump all versions first."
+            }
           }
 
       - uses: actions/setup-node@v4

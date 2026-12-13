@@ -262,12 +262,16 @@ export async function installUpdate(onProgress: (pct: number | null) => void): P
     return;
   }
   let total = 0, done = 0;
-  await pendingUpdate.downloadAndInstall((ev) => {
-    if (ev.event === "Started") total = ev.data?.contentLength ?? 0;
-    if (ev.event === "Progress") { done += ev.data?.chunkLength ?? 0; onProgress(total ? Math.min(100, Math.round((done / total) * 100)) : null); }
-  });
-  const { relaunch } = await import("@tauri-apps/plugin-process");
-  await relaunch();
+  try {
+    await pendingUpdate.downloadAndInstall((ev) => {
+      if (ev.event === "Started") total = ev.data?.contentLength ?? 0;
+      if (ev.event === "Progress") { done += ev.data?.chunkLength ?? 0; onProgress(total ? Math.min(100, Math.round((done / total) * 100)) : null); }
+    });
+    const { relaunch } = await import("@tauri-apps/plugin-process");
+    await relaunch();
+  } finally {
+    pendingUpdate = null;
+  }
 }
 
 export async function openTarget(target: string) {

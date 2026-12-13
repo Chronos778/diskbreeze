@@ -123,19 +123,25 @@ export default function App() {
   }, []);
 
   const safeIds = (r: ScanResult) => new Set(r.findings.filter((x) => x.tier === "safe").map((x) => x.id));
+  const scanIdRef = useRef(0);
 
   async function startScan(d: string = drive) {
+    const id = ++scanIdRef.current;
     setDrive(d);
     setScanProgress(null);
     setPhase("scanning");
     setError(null);
     try {
-      const r = await scan(d, setScanProgress);
+      const r = await scan(d, (p) => {
+        if (scanIdRef.current === id) setScanProgress(p);
+      });
+      if (scanIdRef.current !== id) return;
       setResult(r);
       setChecked(safeIds(r));
       setExcluded({});
       setPhase("results");
     } catch (e) {
+      if (scanIdRef.current !== id) return;
       setError(String(e));
       setPhase("idle");
     }
@@ -167,10 +173,12 @@ export default function App() {
   }
 
   function toggleFinding(f: Finding) {
-    const next = new Set(checked);
-    next.has(f.id) ? next.delete(f.id) : next.add(f.id);
-    setChecked(next);
-    setExcluded({ ...excluded, [f.id]: new Set() });
+    setChecked((prev) => {
+      const next = new Set(prev);
+      next.has(f.id) ? next.delete(f.id) : next.add(f.id);
+      return next;
+    });
+    setExcluded((prev) => ({ ...prev, [f.id]: new Set() }));
   }
 
   function toggleItem(f: Finding, path: string) {
@@ -188,7 +196,7 @@ export default function App() {
       }
     }
     setChecked(next);
-    setExcluded({ ...excluded, [f.id]: ex });
+    setExcluded((prev) => ({ ...prev, [f.id]: ex }));
   }
 
   /** Select all / none in a tab. With `ids`, only those findings (what a search filter shows). */
@@ -520,11 +528,15 @@ function Results({ result, info, checked, excluded, onFinding, onItem, onTier }:
   const current = TIERS.find((t) => t.tier === tab)!;
   const allOn = filtered.length > 0 && filtered.every((f) => checked.has(f.id));
 
+  const copyTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyTimerRef.current), []);
+
   async function copyReport() {
     try {
       await navigator.clipboard.writeText(scanReport(result));
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
     } catch {
       /* clipboard blocked */
     }
@@ -596,7 +608,7 @@ function Results({ result, info, checked, excluded, onFinding, onItem, onTier }:
             {copied ? "Report copied" : "Copy report"}
           </Button>
           {tab !== "manual" && (
-            <Button appearance="transparent" size="small" onClick={() => onTier(tab, !allOn, filtered.map((f) => f.id))}>
+            <Button appearance="transparent" size="small" disabled={filtered.length === 0} onClick={() => onTier(tab, !allOn, filtered.map((f) => f.id))}>
               {allOn ? "Select none" : "Select all"}
             </Button>
           )}

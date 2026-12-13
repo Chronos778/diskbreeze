@@ -136,7 +136,7 @@ fn collect(dir: &Path, depth: usize, files: &mut Vec<FileInfo>, dirs_seen: &mut 
             }
         } else if let Ok(meta) = e.metadata() {
             let days = meta.modified().map(size::days_since).unwrap_or(0);
-            files.push(FileInfo { path: e.path(), bytes: size::size_of(&e.path()), days });
+            files.push(FileInfo { path: e.path(), bytes: meta.len(), days });
         }
     }
 }

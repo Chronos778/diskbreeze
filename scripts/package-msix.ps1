@@ -35,7 +35,7 @@ $env:VITE_DISKBREEZE_STORE = '1'
 $env:VITE_DISKBREEZE_STORE_TEST = if ($LocalTest) { '1' } else { $null }
 Push-Location $repo
 try {
-    npm run tauri -- build --no-bundle
+    npm run tauri -- build --no-bundle --target x86_64-pc-windows-msvc
     if ($LASTEXITCODE -ne 0) { throw 'DiskBreeze Store build failed.' }
     $output = (New-Item -ItemType Directory -Path $OutputDirectory -Force).FullName
 } finally {
@@ -47,23 +47,29 @@ try {
 $stage = New-Item -ItemType Directory -Path (Join-Path $output ('stage-' + [guid]::NewGuid()))
 $priConfig = Join-Path $output ($stage.Name + '-priconfig.xml')
 try {
-    Copy-Item -LiteralPath (Join-Path $repo 'src-tauri/target/release/diskbreeze.exe') -Destination $stage.FullName
+    Copy-Item -LiteralPath (Join-Path $repo 'src-tauri/target/x86_64-pc-windows-msvc/release/diskbreeze.exe') -Destination $stage.FullName
     $assets = New-Item -ItemType Directory -Path (Join-Path $stage.FullName 'Assets')
     foreach ($name in @('StoreLogo.png', 'Square44x44Logo.png', 'Square150x150Logo.png')) {
         Copy-Item -LiteralPath (Join-Path $repo "src-tauri/icons/$name") -Destination $assets.FullName
     }
 
     # Windows uses unplated target-size assets to show the icon without a square backing.
+    # Generate into a scratch folder so tauri icon doesn't overwrite StoreLogo/Square* or leave .icns/.ico in Assets.
     $targetSizes = @(16, 20, 24, 30, 32, 36, 40, 44, 48, 60, 64, 72, 80, 96, 256)
     $pngArgs = foreach ($size in $targetSizes) { '--png'; "$size" }
-    & (Join-Path $repo 'node_modules/.bin/tauri.cmd') icon (Join-Path $repo 'public/logo.svg') --output $assets.FullName @pngArgs
-    if ($LASTEXITCODE -ne 0) { throw 'Could not generate Windows taskbar icons.' }
-    foreach ($size in $targetSizes) {
-        $source = Join-Path $assets.FullName "${size}x${size}.png"
-        $stem = "Square44x44Logo.targetsize-$size"
-        $unplated = Join-Path $assets.FullName "${stem}_altform-unplated.png"
-        Move-Item -LiteralPath $source -Destination $unplated
-        Copy-Item -LiteralPath $unplated -Destination (Join-Path $assets.FullName "${stem}_altform-lightunplated.png")
+    $iconTmp = New-Item -ItemType Directory -Path (Join-Path $stage.FullName '_icons_tmp')
+    try {
+        & (Join-Path $repo 'node_modules/.bin/tauri.cmd') icon (Join-Path $repo 'public/logo.svg') --output $iconTmp.FullName @pngArgs
+        if ($LASTEXITCODE -ne 0) { throw 'Could not generate Windows taskbar icons.' }
+        foreach ($size in $targetSizes) {
+            $source = Join-Path $iconTmp.FullName "${size}x${size}.png"
+            $stem = "Square44x44Logo.targetsize-$size"
+            $unplated = Join-Path $assets.FullName "${stem}_altform-unplated.png"
+            Move-Item -LiteralPath $source -Destination $unplated
+            Copy-Item -LiteralPath $unplated -Destination (Join-Path $assets.FullName "${stem}_altform-lightunplated.png")
+        }
+    } finally {
+        if (Test-Path -LiteralPath $iconTmp.FullName) { Remove-Item -LiteralPath $iconTmp.FullName -Recurse -Force }
     }
 
     [xml]$manifest = Get-Content (Join-Path $PSScriptRoot 'AppxManifest.xml') -Raw

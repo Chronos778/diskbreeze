@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 const MAX_ENTRIES: usize = 300;
 const MAX_PATHS_PER_ITEM: usize = 40;
+static HISTORY_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -93,6 +94,7 @@ pub fn entry_from(drive: &str, before: &DiskInfo, after: &DiskInfo, outcomes: &[
 /// Append one entry. Logging must never get in the way of cleaning, so errors are returned
 /// for the caller to ignore.
 pub fn append(entry: &HistoryEntry) -> std::io::Result<()> {
+    let _guard = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let (Some(dir), Some(file)) = (dir(), file()) else { return Ok(()) };
     fs::create_dir_all(&dir)?;
     let line = serde_json::to_string(entry).map_err(std::io::Error::other)?;
@@ -106,7 +108,9 @@ fn trim(file: &PathBuf) -> std::io::Result<()> {
     let text = fs::read_to_string(file)?;
     let lines: Vec<&str> = text.lines().collect();
     if lines.len() > MAX_ENTRIES {
-        fs::write(file, lines[lines.len() - MAX_ENTRIES..].join("\n") + "\n")?;
+        let tmp = file.with_extension("jsonl.tmp");
+        fs::write(&tmp, lines[lines.len() - MAX_ENTRIES..].join("\n") + "\n")?;
+        fs::rename(&tmp, file)?;
     }
     Ok(())
 }

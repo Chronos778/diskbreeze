@@ -5,6 +5,10 @@ on:
     branches: [main]
   pull_request:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     runs-on: windows-latest
@@ -30,4 +34,8 @@ jobs:
 
       - name: Rust tests
         run: cargo test
+        working-directory: src-tauri
+
+      - name: Rust clippy
+        run: cargo clippy --all-targets
         working-directory: src-tauri
